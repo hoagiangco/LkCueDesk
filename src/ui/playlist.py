@@ -510,12 +510,16 @@ class PlaylistModel(QAbstractTableModel):
                 )
                 return
 
-    def update_duration_for_path(self, file_path: str, duration: float) -> None:
+    def update_duration_for_path(
+        self, file_path: str, duration: float, force: bool = False
+    ) -> None:
         if duration <= 0:
             return
         norm = normalize_path(file_path)
         for row, track in enumerate(self._playlist.tracks):
-            if track.duration is None and normalize_path(track.file_path) == norm:
+            if normalize_path(track.file_path) != norm:
+                continue
+            if track.duration is None or (force and abs(track.duration - duration) > 0.5):
                 track.duration = duration
                 idx = self.index(row, 3)
                 self.dataChanged.emit(idx, idx, [Qt.ItemDataRole.DisplayRole])
@@ -960,8 +964,10 @@ class PlaylistPanel(QWidget):
     def refresh_track(self, track_id: str) -> None:
         self._model.refresh_track(track_id)
 
-    def update_duration_for_path(self, file_path: str, duration: float) -> None:
-        self._model.update_duration_for_path(file_path, duration)
+    def update_duration_for_path(
+        self, file_path: str, duration: float, force: bool = False
+    ) -> None:
+        self._model.update_duration_for_path(file_path, duration, force=force)
 
     def push_undo(self) -> None:
         self._model.push_undo()

@@ -1622,7 +1622,7 @@ class MainWindow(QMainWindow):
         else:
             self._playing_panel = panel
         self._last_playing_panel = panel
-        self._engine.play_track(track)
+        self._engine.play_track(track, exact_duration=self._exact_duration_for(track))
 
     def _play_on_panel(self, panel: PlaylistPanel, track: CueTrack) -> None:
         if self._playing_panel is not None and self._playing_panel is not panel:
@@ -1637,7 +1637,7 @@ class MainWindow(QMainWindow):
             row = panel.row_of_track(track.id)
             if row is not None:
                 panel.select_row(row)
-        self._engine.play_track(track)
+        self._engine.play_track(track, exact_duration=self._exact_duration_for(track))
 
     def _play_prev_track(self) -> None:
         if not self._engine.is_available:
@@ -1735,6 +1735,11 @@ class MainWindow(QMainWindow):
             self._now_playing_label.style().polish(self._now_playing_label)
         self._now_playing_label.refresh_elide()
 
+    def _exact_duration_for(self, track: CueTrack | None) -> float | None:
+        if track is None or track.is_video:
+            return None
+        return self._waveform.get_exact_duration(track.file_path)
+
     def _sync_waveform_seekable(self) -> None:
         can_seek = (
             self._engine.state != "stopped"
@@ -1765,16 +1770,25 @@ class MainWindow(QMainWindow):
                 )
                 self._waveform.request_peaks(track)
 
+        exact_dur = self._exact_duration_for(track)
+        if exact_dur is not None:
+            self._waveform_bar.set_duration(exact_dur)
+            if track.duration is None or abs(track.duration - exact_dur) > 0.5:
+                for panel in self._iter_playlists():
+                    panel.update_duration_for_path(track.file_path, exact_dur, force=True)
+
         if track.duration is None:
             self._waveform.request_duration(track)
 
         if self._engine.state != "stopped" and track is self._engine.current_track:
+            if exact_dur is not None:
+                self._engine.set_exact_duration(exact_dur)
             if self._engine.duration > 0:
                 self._waveform_bar.set_duration(self._engine.duration)
             self._waveform_bar.set_position(self._engine.position)
             self._update_time_label(self._engine.position, self._engine.duration)
         else:
-            self._update_time_label(0.0, track.duration or 0.0)
+            self._update_time_label(0.0, exact_dur or track.duration or 0.0)
         self._sync_waveform_seekable()
         self._update_now_playing_label()
 
@@ -1792,15 +1806,31 @@ class MainWindow(QMainWindow):
             self._waveform_bar.set_peaks(peaks, loading=False)
 
     def _on_duration_ready(self, file_path: str, duration: float) -> None:
+        exact = self._waveform.get_exact_duration(file_path)
+        is_exact = exact is not None and abs(exact - duration) < 0.01
         for panel in self._iter_playlists():
-            panel.update_duration_for_path(file_path, duration)
+            panel.update_duration_for_path(file_path, duration, force=is_exact)
+        if (
+            is_exact
+            and self._engine.state != "stopped"
+            and self._engine.current_track is not None
+            and normalize_path(self._engine.current_track.file_path) == file_path
+        ):
+            self._engine.set_exact_duration(duration)
         if (
             self._displayed_track is not None
             and normalize_path(self._displayed_track.file_path) == file_path
         ):
-            self._waveform_bar.set_duration(duration)
+            if (
+                is_exact
+                or self._engine.state == "stopped"
+                or self._displayed_track is not self._engine.current_track
+            ):
+                self._waveform_bar.set_duration(duration)
             if self._engine.state == "stopped":
                 self._update_time_label(0.0, duration)
+            elif is_exact and self._displayed_track is self._engine.current_track:
+                self._update_time_label(self._engine.position, duration)
 
     def _on_ffmpeg_missing(self) -> None:
         self.statusBar().showMessage("ffmpeg.exe not found — using flat seekbar", 5000)
@@ -1989,7 +2019,7 @@ class MainWindow(QMainWindow):
             return
         self._playing_panel = panel
         self._last_playing_panel = panel
-        self._engine.play_track(next_track)
+        self._engine.play_track(next_track, exact_duration=self._exact_duration_for(next_track))
 
     def _edit_track_settings(self, track: object = None) -> None:
         target = track if isinstance(track, CueTrack) else (

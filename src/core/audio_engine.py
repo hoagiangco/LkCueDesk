@@ -43,6 +43,7 @@ class AudioEngine(QObject):
         self._current_track: CueTrack | None = None
         self._position: float = 0.0
         self._duration: float = 0.0
+        self._duration_locked: bool = False
         self._master_volume: int = 100
         self._audio_device: str = "auto"
         self._play_mode: str = "stop"
@@ -328,7 +329,7 @@ class AudioEngine(QObject):
             self._state = state
             self.state_changed.emit(state)
 
-    def play_track(self, track: CueTrack) -> bool:
+    def play_track(self, track: CueTrack, exact_duration: float | None = None) -> bool:
         if not self._available or self._mpv is None:
             self.error.emit("Playback unavailable: mpv-2.dll not loaded.")
             return False
@@ -342,7 +343,12 @@ class AudioEngine(QObject):
         self._current_track = track
         start_pos = track.cue_in if track.cue_in is not None else 0.0
         self._position = start_pos
-        self._duration = track.duration if track.duration is not None else 0.0
+        if exact_duration is not None and exact_duration > 0:
+            self._duration = exact_duration
+            self._duration_locked = True
+        else:
+            self._duration = track.duration if track.duration is not None else 0.0
+            self._duration_locked = False
 
         target_vol = self._target_volume()
         fade_in_ms = max(0, int(getattr(track, "fade_in_ms", 0)))
@@ -389,10 +395,19 @@ class AudioEngine(QObject):
         except Exception as exc:  # noqa: BLE001
             self.error.emit(f"Pause toggle failed: {exc}")
 
+    def set_exact_duration(self, duration: float) -> None:
+        if duration <= 0 or self._state == "stopped":
+            return
+        self._duration_locked = True
+        if abs(self._duration - duration) > 0.01:
+            self._duration = duration
+            self.duration_changed.emit(duration)
+
     def stop(self) -> None:
         self._cancel_fade()
         self._pending_auto_next = False
         self._loop_seek_guard = False
+        self._duration_locked = False
         if self._available and self._mpv is not None:
             try:
                 self._mpv.stop()
@@ -482,7 +497,7 @@ class AudioEngine(QObject):
         else:
             target = max(min_pos, target)
         try:
-            self._mpv.seek(target, reference="absolute")
+            self._mpv.seek(target, reference="absolute", precision="exact")
         except Exception as exc:  # noqa: BLE001
             self.error.emit(f"Seek failed: {exc}")
             return
@@ -529,7 +544,7 @@ class AudioEngine(QObject):
 
     @Slot(float)
     def _on_obs_duration(self, dur: float) -> None:
-        if self._state == "stopped" or dur <= 0:
+        if self._state == "stopped" or dur <= 0 or self._duration_locked:
             return
         self._duration = dur
         self.duration_changed.emit(dur)
@@ -538,7 +553,8 @@ class AudioEngine(QObject):
     def _on_obs_eof(self, reached: bool) -> None:
         if reached and self._state != "stopped":
             if self._play_mode == "repeat_track" and self._current_track is not None:
-                self.play_track(self._current_track)
+                locked_dur = self._duration if self._duration_locked else None
+                self.play_track(self._current_track, exact_duration=locked_dur)
             elif self._play_mode in AUTO_ADVANCE_MODES:
                 self.stop()
                 self.track_finished.emit()

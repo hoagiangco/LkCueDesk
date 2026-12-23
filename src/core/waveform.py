@@ -204,6 +204,7 @@ class WaveformService(QObject):
 
         self._peaks_mem: dict[str, list[float]] = {}
         self._duration_mem: dict[str, float] = {}
+        self._exact_duration_mem: dict[str, float] = {}
         self._in_flight_peaks: set[str] = set()
         self._in_flight_durations: set[str] = set()
         self._warned_missing = False
@@ -219,6 +220,22 @@ class WaveformService(QObject):
     def get_cached_peaks(self, file_path: str) -> list[float] | None:
         return self._peaks_mem.get(normalize_path(file_path))
 
+    def get_exact_duration(self, file_path: str) -> float | None:
+        norm = normalize_path(file_path)
+        if norm in self._exact_duration_mem:
+            return self._exact_duration_mem[norm]
+        if is_video_path(norm):
+            return None
+        cpath = cache_path_for(self._cache_dir, norm)
+        peaks, cached_dur = _read_cache(cpath)
+        if peaks is not None:
+            self._peaks_mem[norm] = peaks
+        if cached_dur is not None:
+            self._duration_mem[norm] = cached_dur
+            self._exact_duration_mem[norm] = cached_dur
+            return cached_dur
+        return None
+
     def request_peaks(self, track: CueTrack) -> None:
         # Hard constraint: never run FFmpeg waveform extraction on video files.
         if track.is_video or is_video_path(track.file_path):
@@ -229,6 +246,11 @@ class WaveformService(QObject):
         norm = normalize_path(track.file_path)
         if norm in self._peaks_mem:
             self.peaks_ready.emit(norm, self._peaks_mem[norm])
+            exact_dur = self._exact_duration_mem.get(norm)
+            if exact_dur is not None and (
+                track.duration is None or abs(track.duration - exact_dur) > 0.5
+            ):
+                self.duration_ready.emit(norm, exact_dur)
             return
 
         cpath = cache_path_for(self._cache_dir, norm)
@@ -238,7 +260,8 @@ class WaveformService(QObject):
             self.peaks_ready.emit(norm, peaks)
             if cached_dur is not None:
                 self._duration_mem[norm] = cached_dur
-                if track.duration is None:
+                self._exact_duration_mem[norm] = cached_dur
+                if track.duration is None or abs(track.duration - cached_dur) > 0.5:
                     self.duration_ready.emit(norm, cached_dur)
             return
 
@@ -272,6 +295,7 @@ class WaveformService(QObject):
             _peaks, cached_dur = _read_cache(cpath)
             if cached_dur is not None:
                 self._duration_mem[norm] = cached_dur
+                self._exact_duration_mem[norm] = cached_dur
                 self.duration_ready.emit(norm, cached_dur)
                 return
 
@@ -298,6 +322,7 @@ class WaveformService(QObject):
             self.peaks_ready.emit(file_path, peaks)
         if duration is not None and duration > 0:
             self._duration_mem[file_path] = duration
+            self._exact_duration_mem[file_path] = duration
             self.duration_ready.emit(file_path, duration)
 
     @Slot(str, object)
@@ -305,6 +330,7 @@ class WaveformService(QObject):
         self._in_flight_durations.discard(file_path)
         if duration is not None and duration > 0:
             self._duration_mem[file_path] = duration
+            self._exact_duration_mem[file_path] = duration
             self.duration_ready.emit(file_path, duration)
 
     def _emit_peaks_done(
