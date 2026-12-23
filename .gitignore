@@ -1,0 +1,10 @@
+.venv/
+__pycache__/
+*.pyc
+bin/
+data/
+build/
+dist/
+*.spec
+
+src/core/_about_embed.py
